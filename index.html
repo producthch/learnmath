@@ -54,13 +54,50 @@
             return Math.floor(Math.random() * (max - min + 1)) + min;
         }
 
-        function generateProblem(divisor, allowRemainder) {
-            const maxQ = Math.max(4, Math.floor(990 / divisor));
-            const quotient = randInt(4, Math.min(99, maxQ));
-            const remainder = allowRemainder && Math.random() < 0.35 ? randInt(1, divisor - 1) : 0;
-            const dividend = divisor * quotient + remainder;
-            return { divisor, dividend, quotient, remainder, id: `${divisor}-${dividend}-${Math.random()}` };
-        }
+      function generateProblem(divisor, allowRemainder, digits) {
+
+    let minDividend = 100;
+    let maxDividend = 999;
+
+    if (digits == 2) {
+        minDividend = 10;
+        maxDividend = 99;
+    } else if (digits == 3) {
+        minDividend = 100;
+        maxDividend = 999;
+    } else if (digits == 4) {
+        minDividend = 1000;
+        maxDividend = 9999;
+    } else if (digits == 5) {
+        minDividend = 10000;
+        maxDividend = 99999;
+    }
+
+    let dividend;
+    let quotient;
+    let remainder;
+
+    do {
+
+        dividend = randInt(minDividend, maxDividend);
+
+        quotient = Math.floor(dividend / divisor);
+
+        remainder = dividend % divisor;
+
+    } while (
+        quotient < 2 ||
+        (!allowRemainder && remainder !== 0)
+    );
+
+    return {
+        divisor,
+        dividend,
+        quotient,
+        remainder,
+        id: `${divisor}-${dividend}-${Math.random()}`
+    };
+}
 
         function buildLongDivision(dividend, divisor) {
             const digits = String(dividend).split("").map(Number);
@@ -132,6 +169,7 @@
         const state = {
             selected: [4, 5, 6],
             count: 9,
+            questionDigits: 3,
             withRemainder: false,
             mode: "setup", // setup | practice | done
             tab: "latihan", // latihan | rujukan
@@ -139,6 +177,7 @@
             idx: 0,
             solvedSet: new Set(),
             mistakeCount: 0,
+            
             
             // Sub-state for InteractiveLongDivision
             stepIdx: 0,
@@ -164,6 +203,10 @@
         window.selectAllSifir = () => { state.selected = [...ALL_TABLES]; render(); };
         window.clearSifir = () => { state.selected = []; render(); };
         window.setCount = (n) => { state.count = n; render(); };
+        window.setQuestionDigits = (n) => {
+    state.questionDigits = n;
+    render();
+};
         window.setWithRemainder = (checked) => { state.withRemainder = checked; render(); };
         window.setTab = (tab) => { state.tab = tab; render(); };
         window.goHome = () => { state.mode = "setup"; render(); };
@@ -171,7 +214,11 @@
         window.startPractice = () => {
             state.problems = Array.from({ length: state.count }, () => {
                 const d = state.selected[randInt(0, state.selected.length - 1)];
-                return generateProblem(d, state.withRemainder);
+                return generateProblem(
+    d,
+    state.withRemainder,
+    state.questionDigits
+);
             });
             state.idx = 0;
             state.solvedSet = new Set();
@@ -439,6 +486,33 @@
                                 }).join('')}
                             </div>
                         </div>
+
+<div class="mb-6">
+    <div class="f-body text-sm font-bold mb-2" style="color:#2B6B73;">
+        3. BILANGAN DIGIT SOALAN
+    </div>
+
+    <div class="flex gap-2">
+        ${[2,3,4,5].map(n=>{
+            const active = state.questionDigits===n;
+            const bg = active ? '#F2B33D' : '#FBF7EE';
+            const bc = active ? '#223047' : '#D8CFBB';
+            const tc = active ? '#223047' : '#8A8270';
+
+            return `
+            <button
+                onclick="window.setQuestionDigits(${n})"
+                class="f-display text-lg px-4 py-2 rounded-2xl border-2 transition-all"
+                style="
+                    background:${bg};
+                    border-color:${bc};
+                    color:${tc};
+                ">
+                ${n} Digit
+            </button>`;
+        }).join('')}
+    </div>
+</div>
 
                         <div class="mb-8">
                             <label class="flex items-center gap-2 f-body text-sm cursor-pointer" style="color: #223047;">

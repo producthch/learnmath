@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bahagi Sifir Trainer</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap');
+        
+        .f-display { font-family: 'Baloo 2', sans-serif; }
+        .f-body { font-family: 'Nunito', sans-serif; }
+        .f-mono { font-family: 'JetBrains Mono', monospace; }
+        
+        @keyframes stampIn {
+            0% { transform: scale(2.2) rotate(-16deg); opacity: 0; }
+            60% { transform: scale(0.92) rotate(-10deg); opacity: 1; }
+            100% { transform: scale(1) rotate(-8deg); opacity: 1; }
+        }
+        .stamp { animation: stampIn 0.32s ease-out; }
+        
+        @keyframes wobble {
+            0%,100% { transform: translateX(0); }
+            25% { transform: translateX(-4px); }
+            75% { transform: translateX(4px); }
+        }
+        .wobble { animation: wobble 0.28s ease-in-out; }
+        
+        .paper-bg {
+            background-color: #FBF7EE;
+            background-image: radial-gradient(circle at 1px 1px, rgba(43,107,115,0.07) 1px, transparent 0);
+            background-size: 22px 22px;
+        }
+        
+        /* Hide caret to match custom input style */
+        input[type="text"] {
+            caret-color: transparent;
+        }
+    </style>
+</head>
+<body>
+    <div id="app"></div>
+
+    <script>
+        // --- Constants & Utilities ---
+        const ALL_TABLES = Array.from({ length: 11 }, (_, i) => i + 2); // 2..12
+        const DIGIT_W = "1.7rem";
+        const PREFIX_W = "2.1rem";
+
+        function randInt(min, max) {
+            return Math.floor(Math.random() * (max - min + 1)) + min;
+        }
+
+        function generateProblem(divisor, allowRemainder) {
+            const maxQ = Math.max(4, Math.floor(990 / divisor));
+            const quotient = randInt(4, Math.min(99, maxQ));
+            const remainder = allowRemainder && Math.random() < 0.35 ? randInt(1, divisor - 1) : 0;
+            const dividend = divisor * quotient + remainder;
+            return { divisor, dividend, quotient, remainder, id: `${divisor}-${dividend}-${Math.random()}` };
+        }
+
+        function buildLongDivision(dividend, divisor) {
+            const digits = String(dividend).split("").map(Number);
+            const n = digits.length;
+
+            let p = 1;
+            let prefixVal = digits[0];
+            while (prefixVal < divisor && p < n) {
+                p++;
+                prefixVal = prefixVal * 10 + digits[p - 1];
+            }
+
+            const blankRow = () => Array.from({ length: n }, () => ({ text: "", underline: false }));
+            const steps = [];
+
+            let chunkVal = prefixVal;
+            let endCol = p - 1;
+            let widthChars = p;
+            let colIdx = p - 1;
+
+            while (true) {
+                const q = Math.floor(chunkVal / divisor);
+                const prod = q * divisor;
+                const rem = chunkVal - prod;
+
+                const prodStr = String(prod);
+                const prodStart = endCol - prodStr.length + 1;
+                const subCells = blankRow();
+                for (let j = 0; j < prodStr.length; j++) subCells[prodStart + j] = { text: prodStr[j], underline: false };
+                let minusPrefix = null;
+                if (prodStart - 1 >= 0) subCells[prodStart - 1] = { text: "-", underline: false };
+                else minusPrefix = "-";
+
+                const lineStart = endCol - widthChars + 1;
+                const lineCells = blankRow();
+                for (let j = lineStart; j <= endCol; j++) lineCells[j] = { text: "", underline: true };
+
+                let valueCells;
+                let isFinal = false;
+                if (colIdx + 1 >= n) {
+                    isFinal = true;
+                    const remStr = String(rem);
+                    const remStart = endCol - remStr.length + 1;
+                    valueCells = blankRow();
+                    for (let j = 0; j < remStr.length; j++) valueCells[remStart + j] = { text: remStr[j], underline: false };
+                } else {
+                    const nextDigit = digits[colIdx + 1];
+                    const nextChunkVal = rem * 10 + nextDigit;
+                    const cvStr = String(nextChunkVal);
+                    const nextEndCol = colIdx + 1;
+                    const cvStart = nextEndCol - cvStr.length + 1;
+                    valueCells = blankRow();
+                    for (let j = 0; j < cvStr.length; j++) valueCells[cvStart + j] = { text: cvStr[j], underline: false };
+                }
+
+                steps.push({ colIdx, correctDigit: q, minusPrefix, subCells, lineCells, valueCells, isFinal, finalRemainder: rem });
+
+                if (isFinal) break;
+                chunkVal = rem * 10 + digits[colIdx + 1];
+                widthChars = String(chunkVal).length;
+                endCol = colIdx + 1;
+                colIdx = colIdx + 1;
+            }
+
+            return { n, digits, steps, quotient: steps.map((s) => s.correctDigit).join("") || "0" };
+        }
+
+        // --- Global State ---
+        const state = {
+            selected: [4, 5, 6],
+            count: 9,
+            withRemainder: false,
+            mode: "setup", // setup | practice | done
+            tab: "latihan", // latihan | rujukan
+            problems: [],
+            idx: 0,
+            solvedSet: new Set(),
+            mistakeCount: 0,
+            
+            // Sub-state for InteractiveLongDivision
+            stepIdx: 0,
+            inputValue: "",
+            isWrong: false,
+            isDone: false,
+            currentDivisionData: null
+        };
+
+        let wrongTimeout = null;
+
+        // --- Actions ---
+        window.toggleSifir = (t) => {
+            if (state.selected.includes(t)) {
+                state.selected = state.selected.filter(x => x !== t);
+            } else {
+                state.selected.push(t);
+                state.selected.sort((a, b) => a - b);
+            }
+            render();
+        };
+
+        window.selectAllSifir = () => { state.selected = [...ALL_TABLES]; render(); };
+        window.clearSifir = () => { state.selected = []; render(); };
+        window.setCount = (n) => { state.count = n; render(); };
+        window.setWithRemainder = (checked) => { state.withRemainder = checked; render(); };
+        window.setTab = (tab) => { state.tab = tab; render(); };
+        window.goHome = () => { state.mode = "setup"; render(); };
+
+        window.startPractice = () => {
+            state.problems = Array.from({ length: state.count }, () => {
+                const d = state.selected[randInt(0, state.selected.length - 1)];
+                return generateProblem(d, state.withRemainder);
+            });
+            state.idx = 0;
+            state.solvedSet = new Set();
+            state.mistakeCount = 0;
+            state.mode = "practice";
+            setupCurrentDivision();
+            render();
+        };
+
+        window.nextQuestion = () => {
+            if (state.idx + 1 < state.problems.length) {
+                state.idx++;
+                setupCurrentDivision();
+            } else {
+                state.mode = "done";
+            }
+            render();
+        };
+
+        window.prevQuestion = () => {
+            if (state.idx > 0) {
+                state.idx--;
+                setupCurrentDivision();
+            }
+            render();
+        };
+
+        function setupCurrentDivision() {
+            const p = state.problems[state.idx];
+            state.currentDivisionData = buildLongDivision(p.dividend, p.divisor);
+            state.stepIdx = state.solvedSet.has(state.idx) ? state.currentDivisionData.steps.length - 1 : 0;
+            state.inputValue = "";
+            state.isWrong = false;
+            state.isDone = state.solvedSet.has(state.idx);
+        }
+
+        // Optimized input handler to prevent entire DOM recreation on typing 
+        // (preserves mobile keyboard focus).
+        window.handleInput = (e) => {
+            const val = e.target.value.replace(/[^0-9]/g, "").slice(-1);
+            
+            if (wrongTimeout) {
+                clearTimeout(wrongTimeout);
+                wrongTimeout = null;
+            }
+
+            if (!val) {
+                e.target.value = "";
+                state.inputValue = "";
+                return;
+            }
+
+            const step = state.currentDivisionData.steps[state.stepIdx];
+            if (Number(val) === step.correctDigit) {
+                // Correct -> progress state -> Re-render
+                state.isWrong = false;
+                state.inputValue = "";
+                if (state.stepIdx + 1 < state.currentDivisionData.steps.length) {
+                    state.stepIdx++;
+                } else {
+                    state.isDone = true;
+                    state.solvedSet.add(state.idx);
+                }
+                render();
+            } else {
+                // Wrong -> Manual DOM updates to maintain focus
+                state.isWrong = true;
+                state.inputValue = val;
+                state.mistakeCount++;
+                
+                const mistakeEl = document.getElementById('mistake-count');
+                if (mistakeEl) mistakeEl.textContent = `Kesilapan: ${state.mistakeCount}`;
+                
+                e.target.value = val;
+                e.target.classList.add('wobble');
+                e.target.style.background = '#FBEAE7';
+                e.target.style.borderColor = '#E85D4E';
+
+                const feedbackEl = document.getElementById('feedback-container');
+                if (feedbackEl) {
+                    feedbackEl.innerHTML = `<div class="mt-2 f-display" style="color: #E85D4E;">SALAH! Cuba lagi.</div>`;
+                }
+
+                wrongTimeout = setTimeout(() => {
+                    state.isWrong = false;
+                    state.inputValue = "";
+                    if (document.getElementById('math-input') === e.target) {
+                        e.target.value = "";
+                        e.target.classList.remove('wobble');
+                        e.target.style.background = '#FFF9EC';
+                        e.target.style.borderColor = '#2B6B73';
+                    }
+                    if (feedbackEl) {
+                        feedbackEl.innerHTML = '';
+                    }
+                }, 550);
+            }
+        };
+
+
+        // --- Rendering Logic ---
+        function renderWorkRow(prefix, cells) {
+            const cellsHtml = cells.map(c => `
+                <span class="f-mono text-center" style="width: ${DIGIT_W}; display: inline-block; padding-bottom: 2px; border-bottom: ${c.underline ? '2px solid #223047' : 'none'};">
+                    ${c.text || '&nbsp;'}
+                </span>
+            `).join('');
+
+            return `
+            <div class="flex">
+                <span class="f-mono text-center" style="width: ${PREFIX_W}; display: inline-block; color: #8A8270;">
+                    ${prefix !== null && prefix !== undefined ? prefix : '&nbsp;'}
+                </span>
+                ${cellsHtml}
+            </div>`;
+        }
+
+        function renderInteractiveDivision() {
+            const p = state.problems[state.idx];
+            const data = state.currentDivisionData;
+            const stepIdx = state.stepIdx;
+            const done = state.isDone;
+
+            let quotientHtml = `<div class="flex"><span style="width: ${PREFIX_W}; display: inline-block;"></span>`;
+            for (let col = 0; col < data.n; col++) {
+                const sIdx = data.steps.findIndex(s => s.colIdx === col);
+                let content = `<span style="color: #D8CFBB;">&middot;</span>`;
+                
+                if (sIdx !== -1) {
+                    if (done || sIdx < stepIdx) {
+                        content = `<span class="f-mono" style="color: #223047;">${data.steps[sIdx].correctDigit}</span>`;
+                    } else if (sIdx === stepIdx) {
+                        const inputBg = state.isWrong ? '#FBEAE7' : '#FFF9EC';
+                        const inputBorder = state.isWrong ? '#E85D4E' : '#2B6B73';
+                        const wobbleCls = state.isWrong ? 'wobble' : '';
+                        content = `<input id="math-input" type="text" inputmode="numeric" maxlength="1"
+                                    class="f-mono text-center ${wobbleCls}"
+                                    style="width: 1.5rem; border-radius: 4px; border: 2px solid ${inputBorder}; background: ${inputBg}; outline: none;"
+                                    oninput="window.handleInput(event)"
+                                    value="${state.inputValue}">`;
+                    } else {
+                        content = `<span style="color: #D8CFBB;">?</span>`;
+                    }
+                }
+                quotientHtml += `<span style="width: ${DIGIT_W}; display: inline-block;" class="text-center">${content}</span>`;
+            }
+            quotientHtml += `</div>`;
+
+            let bracketHtml = `
+            <div class="flex items-start">
+                <span class="f-mono text-center" style="width: ${PREFIX_W}; display: inline-block; color: #223047;">${p.divisor}</span>
+                <div class="flex" style="border-top: 3px solid #223047; border-left: 3px solid #223047;">
+                    ${data.digits.map(d => `<span class="f-mono text-center" style="width: ${DIGIT_W}; display: inline-block;">${d}</span>`).join('')}
+                </div>
+            </div>`;
+
+            let workRowsHtml = '';
+            const limit = done ? data.steps.length : stepIdx;
+            for (let k = 0; k < limit; k++) {
+                const s = data.steps[k];
+                workRowsHtml += `<div>
+                    ${renderWorkRow(s.minusPrefix, s.subCells)}
+                    ${renderWorkRow(null, s.lineCells)}
+                    ${renderWorkRow(null, s.valueCells)}
+                </div>`;
+            }
+
+            let feedbackHtml = '';
+            if (state.isWrong) {
+                feedbackHtml = `<div class="mt-2 f-display" style="color: #E85D4E;">SALAH! Cuba lagi.</div>`;
+            } else if (done) {
+                const lastStep = data.steps[data.steps.length - 1];
+                const remStr = lastStep.finalRemainder > 0 ? ` baki ${lastStep.finalRemainder}` : '';
+                feedbackHtml = `<div class="mt-3 f-display text-lg" style="color: #E85D4E;">Jawapan: ${data.quotient}${remStr}</div>`;
+            }
+
+            return `
+            <div>
+                <div class="inline-block text-xl">
+                    ${quotientHtml}
+                    ${bracketHtml}
+                    ${workRowsHtml}
+                </div>
+                <div id="feedback-container">${feedbackHtml}</div>
+            </div>`;
+        }
+
+        function render() {
+            const app = document.getElementById('app');
+
+            // Header
+            const headerHtml = `
+            <div class="flex items-center justify-between mb-8 flex-wrap gap-4">
+                <div>
+                    <div class="f-display text-3xl sm:text-4xl" style="color: #223047;">Bahagi Sifir 2–12</div>
+                    <div class="f-body text-sm mt-1" style="color: #8A8270;">Alat bantu belajar bahagi — Tahun 3</div>
+                </div>
+                <div class="flex gap-2">
+                    ${state.mode !== 'setup' ? `
+                    <button onclick="window.goHome()" class="f-display text-sm px-3 py-2 rounded-xl flex items-center gap-1 border-2 transition-all hover:bg-white" style="border-color: #D8CFBB; color: #2B6B73;">
+                        <i data-lucide="home" class="w-4 h-4"></i> Utama
+                    </button>
+                    ` : ''}
+                    <button onclick="window.setTab('latihan')" class="f-display text-sm px-3 py-2 rounded-xl flex items-center gap-1 transition-all" style="${state.tab === 'latihan' ? 'background: #223047; color: #FBF7EE;' : 'color: #8A8270;'}">
+                        <i data-lucide="pencil-line" class="w-4 h-4"></i> Latihan
+                    </button>
+                    <button onclick="window.setTab('rujukan')" class="f-display text-sm px-3 py-2 rounded-xl flex items-center gap-1 transition-all" style="${state.tab === 'rujukan' ? 'background: #223047; color: #FBF7EE;' : 'color: #8A8270;'}">
+                        <i data-lucide="book-open" class="w-4 h-4"></i> Rujukan
+                    </button>
+                </div>
+            </div>
+            `;
+
+            let bodyHtml = '';
+
+            // Reference Mode
+            if (state.tab === 'rujukan') {
+                const tables = state.selected.length ? state.selected : ALL_TABLES;
+                bodyHtml = `
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    ${tables.map(d => `
+                    <div class="rounded-2xl p-4" style="background: #FFFFFF; border: 2px solid #D8CFBB;">
+                        <div class="f-display text-lg mb-2" style="color: #2B6B73;">Sifir ${d}</div>
+                        <div class="grid grid-cols-3 gap-1 f-mono text-sm" style="color: #223047;">
+                            ${Array.from({length: 12}, (_, i) => i + 1).map(m => `
+                            <div>${d * m} &divide; ${d} = ${m}</div>
+                            `).join('')}
+                        </div>
+                    </div>
+                    `).join('')}
+                </div>
+                `;
+            } 
+            // Practice Mode 
+            else if (state.tab === 'latihan') {
+                if (state.mode === 'setup') {
+                    bodyHtml = `
+                    <div class="max-w-2xl mx-auto">
+                        <div class="mb-6">
+                            <div class="f-body text-sm font-bold mb-2" style="color: #2B6B73;">1. PILIH SIFIR</div>
+                            <div class="flex flex-wrap gap-2">
+                                ${ALL_TABLES.map(t => {
+                                    const active = state.selected.includes(t);
+                                    const bg = active ? '#F2B33D' : '#FBF7EE';
+                                    const bc = active ? '#223047' : '#D8CFBB';
+                                    const tc = active ? '#223047' : '#8A8270';
+                                    return `<button onclick="window.toggleSifir(${t})" class="f-display text-lg px-4 py-2 rounded-2xl border-2 transition-all" style="background: ${bg}; border-color: ${bc}; color: ${tc};">${t}</button>`;
+                                }).join('')}
+                            </div>
+                            <div class="flex gap-2 mt-2">
+                                <button class="f-body text-xs underline" style="color: #8A8270;" onclick="window.selectAllSifir()">Pilih semua</button>
+                                <button class="f-body text-xs underline" style="color: #8A8270;" onclick="window.clearSifir()">Kosongkan</button>
+                            </div>
+                        </div>
+
+                        <div class="mb-6">
+                            <div class="f-body text-sm font-bold mb-2" style="color: #2B6B73;">2. BILANGAN SOALAN</div>
+                            <div class="flex gap-2">
+                                ${[6, 9, 12, 20].map(n => {
+                                    const active = state.count === n;
+                                    const bg = active ? '#F2B33D' : '#FBF7EE';
+                                    const bc = active ? '#223047' : '#D8CFBB';
+                                    const tc = active ? '#223047' : '#8A8270';
+                                    return `<button onclick="window.setCount(${n})" class="f-display text-lg px-4 py-2 rounded-2xl border-2 transition-all" style="background: ${bg}; border-color: ${bc}; color: ${tc};">${n}</button>`;
+                                }).join('')}
+                            </div>
+                        </div>
+
+                        <div class="mb-8">
+                            <label class="flex items-center gap-2 f-body text-sm cursor-pointer" style="color: #223047;">
+                                <input type="checkbox" ${state.withRemainder ? 'checked' : ''} onchange="window.setWithRemainder(this.checked)" class="w-4 h-4" />
+                                Sertakan soalan berbaki (mod cabaran)
+                            </label>
+                        </div>
+
+                        <button ${state.selected.length === 0 ? 'disabled' : ''} onclick="window.startPractice()" class="f-display text-xl w-full py-3 rounded-2xl flex items-center justify-center gap-2 transition-all ${state.selected.length === 0 ? 'opacity-40 cursor-not-allowed' : 'hover:opacity-90'}" style="background: #2B6B73; color: #FBF7EE;">
+                            <i data-lucide="play" class="w-5 h-5"></i> Mula Latihan
+                        </button>
+                    </div>
+                    `;
+                } else if (state.mode === 'practice') {
+                    const total = state.problems.length;
+                    const canProceed = state.solvedSet.has(state.idx);
+                    
+                    bodyHtml = `
+                    <div>
+                        <div class="max-w-xl mx-auto flex justify-between f-body text-sm mb-3" style="color: #2B6B73;">
+                            <span>Betul: ${state.solvedSet.size}</span>
+                            <span id="mistake-count">Kesilapan: ${state.mistakeCount}</span>
+                        </div>
+                        <div class="max-w-xl mx-auto">
+                            <div class="f-body text-sm font-bold mb-3" style="color: #8A8270;">SOALAN ${state.idx + 1} / ${total}</div>
+                            <div class="rounded-3xl p-8 relative overflow-x-auto" style="background: #FFFFFF; border: 3px solid #223047;">
+                                ${state.isDone ? `<div class="stamp absolute top-4 right-4 px-4 py-1 rounded-lg f-display text-lg border-4" style="color: #E85D4E; border-color: #E85D4E; transform: rotate(-8deg);">BETUL!</div>` : ''}
+                                ${renderInteractiveDivision()}
+                            </div>
+                        </div>
+                        <div class="max-w-xl mx-auto mt-4 flex justify-between">
+                            <button onclick="window.prevQuestion()" ${state.idx === 0 ? 'disabled' : ''} class="f-display px-5 py-2 rounded-xl flex items-center gap-1 border-2 transition-all ${state.idx === 0 ? 'opacity-30 cursor-not-allowed' : 'hover:bg-white'}" style="border-color: #D8CFBB; color: #2B6B73;">
+                                <i data-lucide="arrow-left" class="w-4 h-4"></i> Balik
+                            </button>
+                            <button onclick="window.nextQuestion()" ${!canProceed ? 'disabled' : ''} class="f-display px-5 py-2 rounded-xl transition-all ${!canProceed ? 'opacity-30 cursor-not-allowed' : 'hover:opacity-90'}" style="background: #F2B33D; color: #223047;">
+                                ${state.idx + 1 < total ? 'Seterusnya &rarr;' : 'Selesai'}
+                            </button>
+                        </div>
+                    </div>
+                    `;
+                } else if (state.mode === 'done') {
+                    bodyHtml = `
+                    <div class="max-w-xl mx-auto text-center rounded-3xl p-10" style="background: #FFFFFF; border: 3px solid #223047;">
+                        <i data-lucide="trophy" class="w-16 h-16 mx-auto mb-3" style="color: #F2B33D;"></i>
+                        <div class="f-display text-3xl" style="color: #223047;">Skor: ${state.solvedSet.size} / ${state.problems.length}</div>
+                        <div class="f-body text-base mt-2" style="color: #8A8270;">
+                            ${state.mistakeCount === 0 ? 'Cemerlang! Semua betul tanpa silap.' : `Bagus, ${state.mistakeCount} kesilapan &mdash; teruskan berlatih!`}
+                        </div>
+                        <button onclick="window.goHome()" class="mt-8 f-display px-6 py-3 rounded-xl flex items-center gap-2 mx-auto transition-all hover:opacity-90" style="background: #2B6B73; color: #FBF7EE;">
+                            <i data-lucide="rotate-ccw" class="w-5 h-5"></i> Main Lagi
+                        </button>
+                    </div>
+                    `;
+                }
+            }
+
+            // Flush to DOM
+            app.innerHTML = `
+            <div class="min-h-screen paper-bg pb-16">
+                <div class="max-w-3xl mx-auto px-5 pt-10">
+                    ${headerHtml}
+                    ${bodyHtml}
+                </div>
+            </div>
+            `;
+
+            // Replace Lucide Icons
+            if (window.lucide) {
+                lucide.createIcons();
+            }
+
+            // Restore focus for the math input if present
+            const mathInput = document.getElementById('math-input');
+            if (mathInput && !state.isDone) {
+                mathInput.focus();
+                // Move cursor to end to prevent selection highlighting artifacts 
+                mathInput.setSelectionRange(mathInput.value.length, mathInput.value.length);
+            }
+        }
+
+        // --- Initialization ---
+        document.addEventListener("DOMContentLoaded", () => {
+            render();
+        });
+    </script>
+</body>
+</html>
